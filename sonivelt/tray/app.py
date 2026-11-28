@@ -329,6 +329,17 @@ class AirPlayTrayApp:
     def open_mini_player(self) -> bool:
         """Launches the floating Mini Player in a background process."""
         import subprocess, sys, os
+        from sonivelt.paths import is_frozen
+
+        CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
+        if is_frozen():
+            try:
+                subprocess.Popen([sys.executable, "--mini-player"], creationflags=CREATE_NO_WINDOW)
+                return True
+            except Exception as e:
+                logger.error("Failed to launch Mini Player: %s", e)
+                return False
+
         script_path = os.path.abspath(
             os.path.join(os.path.dirname(__file__), "..", "..", "scripts", "media_controller.py")
         )
@@ -343,7 +354,6 @@ class AirPlayTrayApp:
                 python_exe = pythonw
 
         try:
-            CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
             subprocess.Popen([python_exe, script_path], creationflags=CREATE_NO_WINDOW)
             return True
         except Exception as e:
@@ -369,7 +379,8 @@ class AirPlayTrayApp:
         """Monitors network socket and DACP file to ensure state stays in sync."""
         def monitor():
             import os
-            dacp_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "run", "client.dacp"))
+            from sonivelt.paths import get_run_dir
+            dacp_path = os.path.join(get_run_dir(), "client.dacp")
             while not self._stop_event.is_set():
                 time.sleep(1.5)
                 if not self.is_running:

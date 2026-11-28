@@ -206,16 +206,18 @@ def read_dacp_credentials(dacp_file_path: Optional[str] = None) -> Optional[Tupl
     Returns:
         (dacp_id, active_remote) tuple, or None if not found/invalid.
     """
+    from sonivelt.paths import get_run_dir
+
     candidates = []
     if dacp_file_path:
         candidates.append(dacp_file_path)
     # Default project run path
-    candidates.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "run", "client.dacp")))
+    run_dir = get_run_dir()
+    candidates.append(os.path.join(run_dir, "client.dacp"))
     # Home folder fallbacks
     user_home = os.environ.get("USERPROFILE") or os.environ.get("HOME") or ""
     if user_home:
         candidates.append(os.path.join(user_home, ".uxplay.dacp"))
-    run_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "run"))
     candidates.append(os.path.join(run_dir, ".uxplay.dacp"))
 
     for path in candidates:

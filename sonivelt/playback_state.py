@@ -13,9 +13,9 @@ import threading
 import time
 from typing import Any, Dict, Optional
 
-DEFAULT_PLAYBACK_STATE_PATH = os.path.abspath(
-    os.path.join(os.path.dirname(__file__), "..", "run", "playback_state.json")
-)
+from sonivelt.paths import get_run_dir
+
+DEFAULT_PLAYBACK_STATE_PATH = os.path.join(get_run_dir(), "playback_state.json")
 
 _STATE_LOCK = threading.Lock()
 

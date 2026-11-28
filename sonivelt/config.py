@@ -12,6 +12,8 @@ import tempfile
 import threading
 from typing import Any, Callable, Dict, List, Optional
 
+from sonivelt.paths import get_base_dir
+
 DEFAULT_CONFIG: Dict[str, Any] = {
     "device_name": "Sonivelt",
     "port": 5000,
@@ -21,7 +23,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "low_latency": True,
 }
 
-DEFAULT_CONFIG_PATH = os.path.join(os.getcwd(), "config.json")
+DEFAULT_CONFIG_PATH = os.path.join(get_base_dir(), "config.json")
 
 
 def load_config_file(path: str) -> Dict[str, Any]:

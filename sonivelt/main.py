@@ -81,6 +81,12 @@ def parse_args(args: Optional[list] = None) -> argparse.Namespace:
         default=False,
         help="Enable Windows logon autostart in HKCU registry on launch",
     )
+    parser.add_argument(
+        "--mini-player",
+        action="store_true",
+        default=False,
+        help="Launch the floating Mini Player UI directly",
+    )
     return parser.parse_args(args)
 
 
@@ -156,6 +162,12 @@ def run_headless_supervision(config: ConfigManager) -> int:
 def main(argv: Optional[list] = None) -> int:
     """Main application lifecycle controller."""
     args = parse_args(argv)
+
+    if getattr(args, "mini_player", False):
+        from scripts.media_controller import main as mini_player_main
+
+        mini_player_main()
+        return 0
 
     # Initialize configuration
     cfg_path = args.config if args.config else DEFAULT_CONFIG_PATH

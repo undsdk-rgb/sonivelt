@@ -338,9 +338,9 @@ def set_uxplay_volume(
 
 def read_saved_volume_ratio(volume_file_path: Optional[str] = None, default: float = 0.70) -> float:
     """Reads saved volume ratio (0.0-1.0) from run/volume.txt."""
-    path = volume_file_path or os.path.abspath(
-        os.path.join(os.path.dirname(__file__), "..", "run", "volume.txt")
-    )
+    from sonivelt.paths import get_run_dir
+
+    path = volume_file_path or os.path.join(get_run_dir(), "volume.txt")
     if not os.path.isfile(path):
         return default
     try:

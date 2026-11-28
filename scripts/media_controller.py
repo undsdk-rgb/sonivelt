@@ -522,7 +522,9 @@ class MiniAirPlayPlayer:
         self.root.overrideredirect(True)
 
         # Runtime directories
-        self.run_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "run"))
+        from sonivelt.paths import get_run_dir
+
+        self.run_dir = get_run_dir()
         os.makedirs(self.run_dir, exist_ok=True)
         self.metadata_path = os.path.join(self.run_dir, "metadata.txt")
         self.cover_path = os.path.join(self.run_dir, "cover.jpg")

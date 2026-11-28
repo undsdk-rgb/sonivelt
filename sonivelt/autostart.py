@@ -22,6 +22,11 @@ DEFAULT_ENTRY_NAME = "Sonivelt"
 
 def get_default_autostart_command() -> str:
     """Builds the recommended execution command for background system startup."""
+    from sonivelt.paths import is_frozen
+
+    if is_frozen():
+        return f'"{os.path.abspath(sys.executable)}"'
+
     python_dir = os.path.dirname(sys.executable)
     pythonw = os.path.join(python_dir, "pythonw.exe")
     exec_bin = pythonw if os.path.isfile(pythonw) else sys.executable

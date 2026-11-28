@@ -62,10 +62,12 @@ class UxPlayEngine(BaseReceiverEngine):
     @classmethod
     def get_executable(cls) -> Optional[str]:
         """Locates uxplay executable in system PATH or local bin directory."""
+        from sonivelt.paths import get_bin_dir
+
         exe = shutil.which("uxplay")
         if exe:
             return exe
-        local_bin = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "bin", "uxplay", "uxplay.exe"))
+        local_bin = os.path.join(get_bin_dir(), "uxplay", "uxplay.exe")
         if os.path.isfile(local_bin):
             return local_bin
         return None
@@ -108,7 +110,9 @@ class UxPlayEngine(BaseReceiverEngine):
             env["PATH"] = f"{exe_dir};{env.get('PATH', '')}"
 
             # Setup DACP export file and metadata export file
-            run_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "run"))
+            from sonivelt.paths import get_run_dir
+
+            run_dir = get_run_dir()
             os.makedirs(run_dir, exist_ok=True)
             run_dir_posix = run_dir.replace("\\", "/")
             dacp_path = f"{run_dir_posix}/client.dacp"
@@ -205,7 +209,9 @@ class UxPlayEngine(BaseReceiverEngine):
             return
 
         try:
-            pin_file = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "run", "pin.txt"))
+            from sonivelt.paths import get_run_dir
+
+            pin_file = os.path.join(get_run_dir(), "pin.txt")
             for line in iter(self._process.stdout.readline, ""):
                 if not line:
                     break
@@ -248,7 +254,9 @@ class UxPlayEngine(BaseReceiverEngine):
 
     def _cleanup_runtime_files(self, dacp_path: Optional[str] = None) -> None:
         """Removes stale client.dacp and pin.txt artifacts from terminated sessions."""
-        run_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "run"))
+        from sonivelt.paths import get_run_dir
+
+        run_dir = get_run_dir()
         candidates = [
             dacp_path or getattr(self, "dacp_file", None),
             os.path.join(run_dir, "client.dacp"),
