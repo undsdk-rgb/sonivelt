@@ -1,0 +1,8 @@
+{
+  "device_name": "Sonivelt",
+  "port": 5000,
+  "engine": "auto",
+  "autostart": false,
+  "audio_sink": "wasapisink",
+  "low_latency": true
+}
