@@ -32,8 +32,14 @@ if ($LASTEXITCODE -ne 0) {
     throw "PyInstaller build failed with exit code $LASTEXITCODE"
 }
 
-Write-Host "[3/3] Staging runtime files in dist\..." -ForegroundColor Cyan
+Write-Host "[3/4] Staging runtime files in dist\ and root..." -ForegroundColor Cyan
 $DistDir = Join-Path $ProjectRoot "dist"
+$BuiltExe = Join-Path $DistDir "Sonivelt.exe"
+$RootExe = Join-Path $ProjectRoot "Sonivelt.exe"
+if (Test-Path $BuiltExe) {
+    Copy-Item $BuiltExe $RootExe -Force
+}
+
 if (-not (Test-Path (Join-Path $DistDir "config.json")) -and (Test-Path (Join-Path $ProjectRoot "config.json"))) {
     Copy-Item (Join-Path $ProjectRoot "config.json") (Join-Path $DistDir "config.json")
 }
@@ -46,4 +52,21 @@ if ((Test-Path $SrcBin) -and -not (Test-Path (Join-Path $DstBinDir "uxplay.exe")
     Copy-Item (Join-Path $ProjectRoot "bin\uxplay") $DstBinDir -Recurse -Force
 }
 
-Write-Host "`n[OK] Build complete: $(Join-Path $DistDir 'Sonivelt.exe')" -ForegroundColor Green
+Write-Host "[4/4] Creating portable release archive dist\Sonivelt-win64.zip..." -ForegroundColor Cyan
+$ZipPath = Join-Path $DistDir "Sonivelt-win64.zip"
+if (Test-Path $ZipPath) {
+    Remove-Item $ZipPath -Force
+}
+$ArchiveItems = @($BuiltExe)
+if (Test-Path (Join-Path $DistDir "config.json")) {
+    $ArchiveItems += (Join-Path $DistDir "config.json")
+}
+if (Test-Path (Join-Path $DistDir "bin")) {
+    $ArchiveItems += (Join-Path $DistDir "bin")
+}
+Compress-Archive -Path $ArchiveItems -DestinationPath $ZipPath -CompressionLevel Optimal
+
+Write-Host "`n[OK] Build complete:" -ForegroundColor Green
+Write-Host "     Root EXE : $RootExe" -ForegroundColor Green
+Write-Host "     Dist EXE : $BuiltExe" -ForegroundColor Green
+Write-Host "     Release  : $ZipPath" -ForegroundColor Green

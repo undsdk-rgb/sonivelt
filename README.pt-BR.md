@@ -13,6 +13,8 @@ O **Sonivelt** é um aplicativo leve, rápido e de código aberto que transforma
 
 Além da recepção de áudio, o projeto conta com controle reverso de mídia via **DACP / MediaRemote** e um moderno **Mini Player Híbrido Estilo Apple Music / macOS Dynamic Island**, permitindo pausar, pular faixas, visualizar a capa oficial em tempo real e ajustar o volume independente diretamente pelo Windows.
 
+> **Download Rápido (Windows 10/11):** Baixe o `Sonivelt.exe` ou o pacote completo `Sonivelt-win64.zip` em [GitHub Releases](https://github.com/undsdk-rgb/sonivelt/releases), ou gere localmente com `.\scripts\build_exe.ps1`.
+
 ---
 
 ## Índice

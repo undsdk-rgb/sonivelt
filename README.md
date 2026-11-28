@@ -14,6 +14,8 @@ Engineered **strictly for audio**—eliminating unwanted video windows, screen m
 
 In addition to receiving audio, Sonivelt features **two-way reverse media control** via **DACP / MediaRemote** and an included **Mini Floating Player**, allowing you to play, pause, skip tracks, and adjust volume on your iOS device directly from Windows.
 
+> **Quick Download (Windows 10/11):** Grab `Sonivelt.exe` or `Sonivelt-win64.zip` from [GitHub Releases](https://github.com/undsdk-rgb/sonivelt/releases), or build locally with `.\scripts\build_exe.ps1`.
+
 ---
 
 ## Key Highlights
