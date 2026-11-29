@@ -17,19 +17,33 @@ from ctypes import wintypes
 import logging
 import sys
 import threading
-from typing import Callable, Dict, Optional
+from typing import Callable, Dict, Optional, Tuple
 
 logger = logging.getLogger("sonivelt.media_keys")
 
 # Win32 Constants
 WM_HOTKEY = 0x0312
 WM_QUIT = 0x0012
+WM_KEYDOWN = 0x0100
+WM_SYSKEYDOWN = 0x0104
 MOD_NOREPEAT = 0x4000
+WH_KEYBOARD_LL = 13
+HC_ACTION = 0
 
 VK_MEDIA_NEXT_TRACK = 0xB0
 VK_MEDIA_PREV_TRACK = 0xB1
 VK_MEDIA_STOP = 0xB2
 VK_MEDIA_PLAY_PAUSE = 0xB3
+
+
+class _KBDLLHOOKSTRUCT(ctypes.Structure):
+    _fields_ = [
+        ("vkCode", wintypes.DWORD),
+        ("scanCode", wintypes.DWORD),
+        ("flags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", ctypes.c_size_t),
+    ]
 
 HOTKEY_DEFINITIONS: Dict[int, Tuple[int, str]] = {
     101: (VK_MEDIA_PLAY_PAUSE, "playpause"),
@@ -133,8 +147,19 @@ class MediaKeyHook:
         self._thread = None
         self._thread_id = None
 
+    def _is_session_active(self) -> bool:
+        """Checks whether an AirPlay session is currently active."""
+        with self._lock:
+            checker = self._is_active_checker
+        if not checker:
+            return True
+        try:
+            return bool(checker())
+        except Exception:
+            return True
+
     def _hotkey_thread_main(self, ready_event: threading.Event) -> None:
-        """Thread body registering hotkeys and running message loop."""
+        """Thread body registering hotkeys (with WH_KEYBOARD_LL fallback) and running message loop."""
         user32 = ctypes.windll.user32
         kernel32 = ctypes.windll.kernel32
 
@@ -142,19 +167,56 @@ class MediaKeyHook:
 
         # Register only the media keys
         registered = []
+        fallback_vks: Dict[int, str] = {}
         for hk_id, (vk, action) in HOTKEY_DEFINITIONS.items():
+            kernel32.SetLastError(0)
             res = user32.RegisterHotKey(None, hk_id, MOD_NOREPEAT, vk)
             if res:
                 registered.append(hk_id)
             else:
-                logger.debug("Could not register hotkey 0x%02X (id %d)", vk, hk_id)
+                err = kernel32.GetLastError()
+                logger.warning("Could not register hotkey 0x%02X (id %d, winerr=%d); enabling LL fallback", vk, hk_id, err)
+                fallback_vks[vk] = action
 
         self._registered_ids = registered
+
+        # Install WH_KEYBOARD_LL strictly for any media VKs that failed RegisterHotKey (e.g. error 1409)
+        ll_hook = None
+        ll_proc_ref = None
+        if fallback_vks:
+            try:
+                LRESULT = ctypes.c_ssize_t
+                HOOKPROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
+                user32.SetWindowsHookExW.argtypes = [ctypes.c_int, HOOKPROC, wintypes.HINSTANCE, wintypes.DWORD]
+                user32.SetWindowsHookExW.restype = wintypes.HHOOK
+                user32.CallNextHookEx.argtypes = [wintypes.HHOOK, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM]
+                user32.CallNextHookEx.restype = LRESULT
+                user32.UnhookWindowsHookEx.argtypes = [wintypes.HHOOK]
+                user32.UnhookWindowsHookEx.restype = wintypes.BOOL
+
+                def _ll_keyboard_proc(n_code: int, w_param: int, l_param: int) -> int:
+                    if n_code == HC_ACTION and w_param in (WM_KEYDOWN, WM_SYSKEYDOWN) and l_param:
+                        kb = ctypes.cast(l_param, ctypes.POINTER(_KBDLLHOOKSTRUCT)).contents
+                        action = fallback_vks.get(int(kb.vkCode))
+                        if action is not None and self._is_session_active():
+                            logger.info("Media LL-hook 0x%02X triggered -> %s", kb.vkCode, action)
+                            self._dispatch_action(action)
+                            return 1
+                    return user32.CallNextHookEx(ll_hook, n_code, w_param, l_param)
+
+                ll_proc_ref = HOOKPROC(_ll_keyboard_proc)
+                ll_hook = user32.SetWindowsHookExW(WH_KEYBOARD_LL, ll_proc_ref, 0, 0)
+                if not ll_hook:
+                    logger.warning("Failed to install WH_KEYBOARD_LL fallback (winerr=%d)", kernel32.GetLastError())
+            except Exception as e:
+                logger.warning("WH_KEYBOARD_LL fallback setup failed: %s", e)
+                ll_hook = None
+
         with self._lock:
-            self._is_running = len(registered) > 0
+            self._is_running = (len(registered) > 0) or bool(ll_hook)
 
         ready_event.set()
-        logger.info("Registered %d media hotkeys successfully.", len(registered))
+        logger.info("Media keys ready (hotkeys=%d, ll_fallback=%s).", len(registered), bool(ll_hook))
 
         try:
             msg = wintypes.MSG()
@@ -167,20 +229,19 @@ class MediaKeyHook:
                     hk_id = msg.wParam
                     if hk_id in HOTKEY_DEFINITIONS:
                         _, action = HOTKEY_DEFINITIONS[hk_id]
-                        active = True
-                        if self._is_active_checker:
-                            try:
-                                active = bool(self._is_active_checker())
-                            except Exception:
-                                active = True
-
-                        if active:
+                        if self._is_session_active():
                             logger.info("Media hotkey %d triggered -> %s", hk_id, action)
                             self._dispatch_action(action)
 
                 user32.TranslateMessage(ctypes.byref(msg))
                 user32.DispatchMessageW(ctypes.byref(msg))
         finally:
+            if ll_hook:
+                try:
+                    user32.UnhookWindowsHookEx(ll_hook)
+                except Exception:
+                    pass
+                ll_proc_ref = None
             for hk_id in self._registered_ids:
                 try:
                     user32.UnregisterHotKey(None, hk_id)

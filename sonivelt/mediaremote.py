@@ -32,8 +32,15 @@ class ModernMediaRemoteCommand(enum.IntEnum):
 
 
 def get_client_connection_info() -> Tuple[Optional[str], Optional[int]]:
-    """Detects client IP and remote port connected to exact AirPlay RTSP ports (5000, 5001, 7000)."""
+    """Detects client IP and remote port connected to AirPlay RTSP ports or uxplay.exe PID."""
     airplay_ports = {5000, 5001, 7000}
+    uxplay_pids: set[str] = set()
+    try:
+        from sonivelt.wasapi_volume import find_process_pids
+        uxplay_pids = {str(p) for p in find_process_pids(("uxplay.exe",))}
+    except Exception:
+        pass
+
     ipv6_fallback: Tuple[Optional[str], Optional[int]] = (None, None)
     try:
         raw = subprocess.check_output(
@@ -47,13 +54,14 @@ def get_client_connection_info() -> Tuple[Optional[str], Optional[int]]:
                 continue
             local_addr = parts[1]
             remote_addr = parts[2]
+            pid_str = parts[4] if len(parts) >= 5 else ""
             if ":" not in local_addr or ":" not in remote_addr:
                 continue
             try:
                 local_port = int(local_addr.rsplit(":", 1)[1])
             except ValueError:
                 continue
-            if local_port not in airplay_ports:
+            if local_port not in airplay_ports and pid_str not in uxplay_pids:
                 continue
 
             ip, port_str = remote_addr.rsplit(":", 1)
@@ -107,7 +115,7 @@ def send_mediaremote_command(command: ModernMediaRemoteCommand, fallback_dacp: b
     for port in candidate_ports:
         conn: Optional[http.client.HTTPConnection] = None
         try:
-            conn = http.client.HTTPConnection(client_ip, int(port), timeout=1.5)
+            conn = http.client.HTTPConnection(client_ip, int(port), timeout=0.5)
             conn.request(
                 "POST",
                 "/command",

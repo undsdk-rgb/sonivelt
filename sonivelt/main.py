@@ -87,6 +87,18 @@ def parse_args(args: Optional[list] = None) -> argparse.Namespace:
         default=False,
         help="Launch the floating Mini Player UI directly",
     )
+    parser.add_argument(
+        "--no-mini-player",
+        action="store_true",
+        default=False,
+        help="Do not automatically open the floating Mini Player when starting the tray UI",
+    )
+    parser.add_argument(
+        "--managed-by-tray",
+        action="store_true",
+        default=False,
+        help="Internal flag indicating the Mini Player is supervised by the Tray App",
+    )
     return parser.parse_args(args)
 
 
@@ -166,8 +178,8 @@ def main(argv: Optional[list] = None) -> int:
     if getattr(args, "mini_player", False):
         from scripts.media_controller import main as mini_player_main
 
-        mini_player_main()
-        return 0
+        result = mini_player_main(managed_by_tray=bool(getattr(args, "managed_by_tray", False)))
+        return int(result or 0)
 
     # Initialize configuration
     cfg_path = args.config if args.config else DEFAULT_CONFIG_PATH
@@ -200,10 +212,29 @@ def main(argv: Optional[list] = None) -> int:
     )
 
     if not force_headless:
+        mutex_handle = None
+        if not os.environ.get("PYTEST_CURRENT_TEST"):
+            from sonivelt.single_instance import (
+                acquire_single_instance_mutex,
+                focus_existing_window,
+                release_single_instance_mutex,
+            )
+
+            mutex_handle = acquire_single_instance_mutex("Local\\SoniveltTrayApp")
+            if mutex_handle is None:
+                logger.info("Sonivelt is already running; focusing Mini Player if open.")
+                focus_existing_window("Sonivelt")
+                return 0
+
         try:
             from sonivelt.tray import AirPlayTrayApp
 
-            app = AirPlayTrayApp(config_manager=config, engine=None, autostart_engine=True)
+            app = AirPlayTrayApp(
+                config_manager=config,
+                engine=None,
+                autostart_engine=True,
+                autostart_mini_player=not bool(getattr(args, "no_mini_player", False)),
+            )
 
             def signal_handler(signum, frame):
                 logger.info("Termination signal received, stopping tray app...")
@@ -226,6 +257,9 @@ def main(argv: Optional[list] = None) -> int:
                 app.stop()
             except Exception:
                 pass
+        finally:
+            if mutex_handle:
+                release_single_instance_mutex(mutex_handle)
 
     return run_headless_supervision(config)
 

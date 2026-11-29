@@ -37,6 +37,7 @@ class AirPlayTrayApp:
         config_manager: Optional[ConfigManager] = None,
         engine: Optional[BaseReceiverEngine] = None,
         autostart_engine: bool = True,
+        autostart_mini_player: bool = False,
     ):
         """Initializes the system tray application.
 
@@ -44,12 +45,15 @@ class AirPlayTrayApp:
             config_manager: Configuration manager instance (created if None).
             engine: Receiver engine instance (created via factory if None).
             autostart_engine: Whether to start the engine automatically on run().
+            autostart_mini_player: Whether to open the floating Mini Player on run().
         """
         self._lock = threading.RLock()
         self._config = config_manager or ConfigManager()
         self._autostart_engine = autostart_engine
+        self._autostart_mini_player = autostart_mini_player
         self._stop_event = threading.Event()
         self._listener_attached = False
+        self._mini_player_proc = None
 
         if engine is not None:
             self._engine = engine
@@ -328,13 +332,26 @@ class AirPlayTrayApp:
 
     def open_mini_player(self) -> bool:
         """Launches the floating Mini Player in a background process."""
-        import subprocess, sys, os
+        import os
+        import subprocess
+        import sys
         from sonivelt.paths import is_frozen
+        from sonivelt.single_instance import focus_existing_window
+
+        with self._lock:
+            if self._mini_player_proc is not None and self._mini_player_proc.poll() is None:
+                focus_existing_window("Sonivelt")
+                return True
 
         CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
         if is_frozen():
             try:
-                subprocess.Popen([sys.executable, "--mini-player"], creationflags=CREATE_NO_WINDOW)
+                proc = subprocess.Popen(
+                    [sys.executable, "--mini-player", "--managed-by-tray"],
+                    creationflags=CREATE_NO_WINDOW,
+                )
+                with self._lock:
+                    self._mini_player_proc = proc
                 return True
             except Exception as e:
                 logger.error("Failed to launch Mini Player: %s", e)
@@ -354,7 +371,12 @@ class AirPlayTrayApp:
                 python_exe = pythonw
 
         try:
-            subprocess.Popen([python_exe, script_path], creationflags=CREATE_NO_WINDOW)
+            proc = subprocess.Popen(
+                [python_exe, script_path, "--managed-by-tray"],
+                creationflags=CREATE_NO_WINDOW,
+            )
+            with self._lock:
+                self._mini_player_proc = proc
             return True
         except Exception as e:
             logger.error("Failed to launch Mini Player: %s", e)
@@ -500,6 +522,8 @@ class AirPlayTrayApp:
         self._start_media_key_hook()
         if self._autostart_engine:
             self.start_engine()
+        if self._autostart_mini_player:
+            self.open_mini_player()
         if self._icon is not None:
             self._icon.run()
 
@@ -510,6 +534,8 @@ class AirPlayTrayApp:
         self._start_media_key_hook()
         if self._autostart_engine:
             self.start_engine()
+        if self._autostart_mini_player:
+            self.open_mini_player()
         if self._icon is not None:
             self._icon.run_detached()
 
@@ -553,5 +579,11 @@ class AirPlayTrayApp:
                     self._icon.stop()
                 except Exception as e:
                     logger.debug("Error stopping pystray icon: %s", e)
+            if self._mini_player_proc is not None and self._mini_player_proc.poll() is None:
+                try:
+                    self._mini_player_proc.terminate()
+                except Exception as e:
+                    logger.debug("Error terminating Mini Player subprocess: %s", e)
+                self._mini_player_proc = None
             self.update_status(ReceiverState.STOPPED)
             self._stop_event.set()

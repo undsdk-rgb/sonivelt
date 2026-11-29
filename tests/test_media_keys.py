@@ -269,3 +269,71 @@ class TestPlaybackStateStore:
         assert s3["connected"] is False
         assert s3["is_paused"] is False
         assert s3["action_seq"] == 2
+
+
+def test_dacp_registry_unregister_id():
+    reg = DACPRegistry()
+    reg.register_endpoint("00AABBCC", "192.168.1.77", 51234)
+    assert reg.get_endpoint_for_id("AABBCC") == ("192.168.1.77", 51234)
+    reg.unregister_id("aabbcc")
+    assert reg.get_endpoint_for_id("00AABBCC") is None
+    assert reg.get_candidate_ports_for_ip("192.168.1.77") == []
+
+
+def test_send_dacp_command_bonjour_fallback_when_zeroconf_empty(tmp_path):
+    """Verifies Bonjour dns-sd fallback resolves DACP endpoint when Zeroconf cache is empty."""
+    from sonivelt.dacp import dacp_registry
+
+    dacp_file = tmp_path / "client.dacp"
+    dacp_file.write_text("FEEDBEEF1234\n99887766\n", encoding="utf-8")
+    dacp_registry.unregister_id("FEEDBEEF1234")
+
+    def fake_dnssd(args, timeout=0.8, stop_pattern=None):
+        if args[0] == "-B":
+            return ["15:00:00.000  Add  2  3 local.  _dacp._tcp.  iTunes_Ctrl_00FEEDBEEF1234"]
+        if args[0] == "-L":
+            return ["iTunes_Ctrl_00FEEDBEEF1234._dacp._tcp.local. can be reached at iPhone.local.:54321 (interface 3)"]
+        return []
+
+    seen_urls = []
+    mock_resp = MagicMock()
+    mock_resp.status = 200
+
+    def fake_conn(host, port, timeout=1.5):
+        conn = MagicMock()
+        conn.request.side_effect = lambda m, p, headers=None: seen_urls.append(f"http://{host}:{port}{p}")
+        conn.getresponse.return_value = mock_resp
+        return conn
+
+    with patch("shutil.which", return_value="C:\\Windows\\System32\\dns-sd.exe"):
+        with patch("sonivelt.dacp._run_dnssd_brief", side_effect=fake_dnssd):
+            with patch("sonivelt.dacp._resolve_mdns_host_ipv4", return_value="192.168.1.120"):
+                with patch("sonivelt.dacp.start_dacp_discovery"):
+                    with patch("sonivelt.dacp.get_client_ip", return_value=None):
+                        with patch("http.client.HTTPConnection", side_effect=fake_conn):
+                            ok = send_dacp_command("play", dacp_file_path=str(dacp_file))
+
+    assert ok is True
+    assert seen_urls == ["http://192.168.1.120:54321/ctrl-int/1/play"]
+    dacp_registry.unregister_id("FEEDBEEF1234")
+
+
+def test_media_key_hook_ll_fallback_when_register_hotkey_fails():
+    """Verifies WH_KEYBOARD_LL fallback activates cleanly when RegisterHotKey fails (e.g. error 1409)."""
+    if sys.platform != "win32":
+        pytest.skip("Win32-only test")
+
+    import ctypes
+
+    hook = MediaKeyHook()
+    with patch.object(ctypes.windll.user32, "RegisterHotKey", return_value=0):
+        with patch.object(ctypes.windll.kernel32, "GetLastError", return_value=1409):
+            with patch.object(ctypes.windll.user32, "SetWindowsHookExW", return_value=123456) as mock_set_hook:
+                with patch.object(ctypes.windll.user32, "UnhookWindowsHookEx", return_value=1) as mock_unhook:
+                    started = hook.start()
+                    assert started is True
+                    assert hook.is_running() is True
+                    mock_set_hook.assert_called_once()
+                    hook.stop()
+                    assert not hook.is_running()
+                    mock_unhook.assert_called_once_with(123456)

@@ -10,6 +10,7 @@ Covers:
 from __future__ import annotations
 
 import os
+import sys
 import tempfile
 import threading
 from typing import List, Optional
@@ -669,3 +670,62 @@ def test_tray_media_keys_active_only_when_connected_and_publishes_state(temp_con
     mock_engine.emit_state(ReceiverState.WAITING)
     assert fake_hook.stop.call_count >= 1
     app.stop()
+
+
+def test_tray_autostart_mini_player_opens_once_and_stops_child(temp_config, mock_engine, monkeypatch):
+    """Verifies autostart_mini_player opens Mini Player once with --managed-by-tray and terminates on stop()."""
+    from unittest.mock import MagicMock
+
+    spawned = []
+    mock_proc = MagicMock()
+    mock_proc.poll.return_value = None  # Running
+
+    def fake_popen(cmd, **kwargs):
+        spawned.append(cmd)
+        return mock_proc
+
+    monkeypatch.setattr("subprocess.Popen", fake_popen)
+    monkeypatch.setattr("sonivelt.single_instance.focus_existing_window", lambda *a, **kw: True)
+
+    app = AirPlayTrayApp(
+        config_manager=temp_config,
+        engine=mock_engine,
+        autostart_engine=False,
+        autostart_mini_player=True,
+    )
+    app._icon = MagicMock()
+    app.run()
+
+    assert len(spawned) == 1
+    assert "--managed-by-tray" in spawned[0]
+
+    # Calling open_mini_player again while child is alive must not spawn duplicate
+    assert app.open_mini_player() is True
+    assert len(spawned) == 1
+
+    app.stop()
+    mock_proc.terminate.assert_called_once()
+
+
+def test_main_cli_mini_player_flags_and_singleton_mutex():
+    """Verifies --no-mini-player / --managed-by-tray CLI flags and Win32 mutex lifecycle."""
+    import uuid
+    from sonivelt.single_instance import acquire_single_instance_mutex, release_single_instance_mutex
+
+    args_no_mp = parse_args(["--no-mini-player"])
+    assert args_no_mp.no_mini_player is True
+    assert args_no_mp.managed_by_tray is False
+
+    args_managed = parse_args(["--mini-player", "--managed-by-tray"])
+    assert args_managed.mini_player is True
+    assert args_managed.managed_by_tray is True
+
+    mutex_name = f"Local\\SoniveltTestMutex_{uuid.uuid4().hex}"
+    h1 = acquire_single_instance_mutex(mutex_name)
+    assert h1 is not None
+    try:
+        h2 = acquire_single_instance_mutex(mutex_name)
+        if sys.platform == "win32":
+            assert h2 is None
+    finally:
+        release_single_instance_mutex(h1)

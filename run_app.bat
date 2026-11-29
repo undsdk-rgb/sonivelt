@@ -154,9 +154,8 @@ if %ERRORLEVEL% NEQ 0 (
 if "%CONSOLE_MODE%"=="1" goto :exec_console
 
 :exec_tray
-:: Run silently in background with pythonw.exe (System Tray + Mini Media Controller)
+:: Run silently in background with pythonw.exe (System Tray + automatic Mini Player)
 start "" "%PYTHONW_EXE%" -m sonivelt.main !FORWARD_ARGS!
-start "" "%PYTHONW_EXE%" "%~dp0scripts\media_controller.py"
 if %ERRORLEVEL% NEQ 0 (
     echo [ERRO] Falha ao iniciar processo em segundo plano [%PYTHONW_EXE%].
     goto :fatal_pause

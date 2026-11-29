@@ -11,7 +11,10 @@ import ipaddress
 import logging
 import os
 import re
+import shutil
+import socket
 import subprocess
+import sys
 import threading
 import time
 from typing import Dict, List, Optional, Tuple
@@ -70,6 +73,19 @@ class DACPRegistry:
             clean_id = _normalize_dacp_id(dacp_id)
             return self._endpoints_by_id.get(clean_id)
 
+    def unregister_id(self, dacp_id: str) -> None:
+        """Removes a previously registered DACP-ID endpoint when mDNS withdraws it."""
+        clean_id = _normalize_dacp_id(dacp_id)
+        if not clean_id:
+            return
+        with self._lock:
+            removed = self._endpoints_by_id.pop(clean_id, None)
+            if removed is not None:
+                self._recent_endpoints = [
+                    e for e in self._recent_endpoints if not (e[0] == removed[0] and e[1] == removed[1])
+                ]
+                logger.info("Unregistered stale DACP service for ID %s (%s:%d)", clean_id, removed[0], removed[1])
+
     def get_candidate_ports_for_ip(self, ip: str) -> List[int]:
         """Returns candidate ports discovered for a given IP."""
         with self._lock:
@@ -88,11 +104,18 @@ class DACPRegistry:
             if self._zeroconf is not None:
                 return
             try:
-                from zeroconf import ServiceBrowser, Zeroconf
+                from zeroconf import IPVersion, ServiceBrowser, Zeroconf
 
                 class DACPServiceListener:
                     def __init__(self, registry: DACPRegistry):
                         self._registry = registry
+
+                    @staticmethod
+                    def _extract_dacp_id(name: str) -> str:
+                        if "iTunes_Ctrl_" in name:
+                            part = name.split("iTunes_Ctrl_", 1)[1]
+                            return part.split(".", 1)[0]
+                        return ""
 
                     def add_service(self, zc: Zeroconf, type_: str, name: str) -> None:
                         try:
@@ -102,22 +125,20 @@ class DACPRegistry:
                                 ipv4 = next((a for a in addrs if "." in a), None)
                                 ip = (ipv4 or addrs[0]).split("%", 1)[0]
                                 port = info.port
-                                # Service names are typically 'iTunes_Ctrl_<DACP-ID>._dacp._tcp.local.'
-                                dacp_id = ""
-                                if "iTunes_Ctrl_" in name:
-                                    part = name.split("iTunes_Ctrl_", 1)[1]
-                                    dacp_id = part.split(".", 1)[0]
+                                dacp_id = self._extract_dacp_id(name)
                                 self._registry.register_endpoint(dacp_id, ip, port)
                         except Exception as ex:
                             logger.debug("Error processing DACP mDNS service %s: %s", name, ex)
 
                     def remove_service(self, zc: Zeroconf, type_: str, name: str) -> None:
-                        pass
+                        dacp_id = self._extract_dacp_id(name)
+                        if dacp_id:
+                            self._registry.unregister_id(dacp_id)
 
                     def update_service(self, zc: Zeroconf, type_: str, name: str) -> None:
                         self.add_service(zc, type_, name)
 
-                self._zeroconf = Zeroconf()
+                self._zeroconf = Zeroconf(ip_version=IPVersion.V4Only)
                 self._browser = ServiceBrowser(
                     self._zeroconf, "_dacp._tcp.local.", DACPServiceListener(self)
                 )
@@ -151,9 +172,140 @@ def stop_dacp_discovery() -> None:
     dacp_registry.stop_mdns_discovery()
 
 
+def _run_dnssd_brief(args: List[str], timeout: float = 0.8, stop_pattern: Optional[re.Pattern] = None) -> List[str]:
+    """Runs dns-sd.exe briefly and returns captured stdout lines before terminating."""
+    dns_sd = shutil.which("dns-sd")
+    if not dns_sd:
+        return []
+
+    flags = CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    proc: Optional[subprocess.Popen] = None
+    lines: List[str] = []
+    try:
+        proc = subprocess.Popen(
+            [dns_sd] + args,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=flags,
+        )
+
+        def _reader():
+            if not proc or not proc.stdout:
+                return
+            for line in iter(proc.stdout.readline, ""):
+                s = line.strip()
+                if s:
+                    lines.append(s)
+                    if stop_pattern and stop_pattern.search(s):
+                        break
+
+        t = threading.Thread(target=_reader, daemon=True)
+        t.start()
+        t.join(timeout=timeout)
+    except Exception as e:
+        logger.debug("dns-sd command %s failed: %s", args, e)
+    finally:
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=0.3)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+    return lines
+
+
+def _resolve_mdns_host_ipv4(hostname: str, timeout: float = 0.7) -> Optional[str]:
+    """Resolves a .local mDNS hostname to a non-loopback IPv4 address."""
+    clean_host = (hostname or "").strip().rstrip(".")
+    if not clean_host:
+        return None
+    try:
+        for res in socket.getaddrinfo(clean_host, None, socket.AF_INET):
+            ip = res[4][0]
+            addr = ipaddress.ip_address(ip)
+            if not addr.is_loopback and not addr.is_unspecified:
+                return ip
+    except Exception:
+        pass
+
+    addr_re = re.compile(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b")
+    for line in _run_dnssd_brief(["-G", "v4", f"{clean_host}."], timeout=timeout, stop_pattern=addr_re):
+        m = addr_re.search(line)
+        if m:
+            ip = m.group(1)
+            try:
+                addr = ipaddress.ip_address(ip)
+                if not addr.is_loopback and not addr.is_unspecified:
+                    return ip
+            except ValueError:
+                continue
+    return None
+
+
+def _discover_dacp_via_bonjour(dacp_id: str = "", timeout: float = 1.6) -> Optional[Tuple[str, int]]:
+    """Discovers a DACP endpoint using Windows Bonjour (dns-sd.exe) when Zeroconf is blocked."""
+    if not shutil.which("dns-sd"):
+        return None
+
+    target_norm = _normalize_dacp_id(dacp_id) if dacp_id else ""
+    browse_re = re.compile(r"\bAdd\b.*\b_dacp\._tcp\.\s+(iTunes_Ctrl_\S+)", re.IGNORECASE)
+    browse_lines = _run_dnssd_brief(["-B", "_dacp._tcp", "local"], timeout=min(0.8, timeout * 0.5))
+
+    candidates: List[Tuple[str, str]] = []
+    for line in browse_lines:
+        m = browse_re.search(line)
+        if not m:
+            continue
+        instance = m.group(1).strip()
+        inst_id = instance.split("iTunes_Ctrl_", 1)[1] if "iTunes_Ctrl_" in instance else ""
+        if target_norm and _normalize_dacp_id(inst_id) == target_norm:
+            candidates.insert(0, (instance, inst_id))
+        else:
+            candidates.append((instance, inst_id))
+
+    if not candidates and dacp_id:
+        raw_id = dacp_id.strip().upper()
+        candidates.append((f"iTunes_Ctrl_{raw_id}", raw_id))
+
+    lookup_re = re.compile(r"can be reached at\s+([^\s:]+):(\d+)", re.IGNORECASE)
+    for instance, inst_id in candidates:
+        lookup_lines = _run_dnssd_brief(
+            ["-L", instance, "_dacp._tcp", "local"],
+            timeout=min(0.9, timeout * 0.55),
+            stop_pattern=lookup_re,
+        )
+        for line in lookup_lines:
+            m = lookup_re.search(line)
+            if not m:
+                continue
+            host, port_str = m.group(1), m.group(2)
+            try:
+                port = int(port_str)
+            except ValueError:
+                continue
+            ip = _resolve_mdns_host_ipv4(host, timeout=0.6)
+            if ip:
+                dacp_registry.register_endpoint(inst_id or dacp_id, ip, port)
+                return ip, port
+    return None
+
+
 def get_client_ip(target_port: int = 5001) -> Optional[str]:
-    """Queries netstat for the connected client IP on exact AirPlay RTSP ports."""
+    """Queries netstat for the connected client IP on AirPlay RTSP ports or uxplay.exe PID."""
     airplay_ports = {target_port, target_port - 1, 5000, 5001, 7000}
+    uxplay_pids: set[str] = set()
+    try:
+        from sonivelt.wasapi_volume import find_process_pids
+        uxplay_pids = {str(p) for p in find_process_pids(("uxplay.exe",))}
+    except Exception:
+        pass
+
     ipv6_fallback: Optional[str] = None
     try:
         raw = subprocess.check_output(
@@ -167,13 +319,14 @@ def get_client_ip(target_port: int = 5001) -> Optional[str]:
                 continue
             local_addr = parts[1]
             remote_addr = parts[2]
+            pid_str = parts[4] if len(parts) >= 5 else ""
             if ":" not in local_addr or ":" not in remote_addr:
                 continue
             try:
                 local_port = int(local_addr.rsplit(":", 1)[1])
             except ValueError:
                 continue
-            if local_port not in airplay_ports:
+            if local_port not in airplay_ports and pid_str not in uxplay_pids:
                 continue
 
             ip = remote_addr.rsplit(":", 1)[0].strip("[]").split("%", 1)[0]
@@ -268,6 +421,7 @@ def send_dacp_command(
     active_remote = creds[1] if creds else ""
 
     ep = dacp_registry.get_endpoint_for_id(dacp_id) if dacp_id else None
+    bonjour_queried = False
     if dacp_id and ep is None and not client_ip:
         # Allow a brief window on cold start for Zeroconf _dacp._tcp.local. to resolve
         for _ in range(5):
@@ -275,6 +429,9 @@ def send_dacp_command(
             ep = dacp_registry.get_endpoint_for_id(dacp_id)
             if ep is not None:
                 break
+        if ep is None:
+            ep = _discover_dacp_via_bonjour(dacp_id)
+            bonjour_queried = True
 
     net_ip = None if client_ip else get_client_ip()
     candidate_targets: List[Tuple[str, int]] = []
@@ -304,6 +461,12 @@ def send_dacp_command(
                 _add_target(net_ip, p)
             _add_target(net_ip, 3689)
 
+    if not candidate_targets and not bonjour_queried and not client_ip:
+        ep = _discover_dacp_via_bonjour(dacp_id)
+        bonjour_queried = True
+        if ep:
+            _add_target(ep[0], ep[1])
+
     if not candidate_targets:
         logger.warning("Could not determine client IP for DACP command.")
         return False
@@ -314,7 +477,10 @@ def send_dacp_command(
         if clean_remote:
             headers["Active-Remote"] = clean_remote
 
-    for target_ip, port in candidate_targets:
+    tried_targets: set[Tuple[str, int]] = set()
+
+    def _try_send(target_ip: str, port: int) -> bool:
+        tried_targets.add((target_ip, port))
         conn: Optional[http.client.HTTPConnection] = None
         try:
             conn = http.client.HTTPConnection(target_ip, int(port), timeout=1.5)
@@ -331,6 +497,18 @@ def send_dacp_command(
                     conn.close()
                 except Exception:
                     pass
+        return False
+
+    for target_ip, port in candidate_targets:
+        if _try_send(target_ip, port):
+            return True
+
+    # If cached endpoint failed (e.g. iOS rotated DACP port or Zeroconf was blocked), refresh via Bonjour
+    if not bonjour_queried and not client_ip:
+        refreshed = _discover_dacp_via_bonjour(dacp_id)
+        if refreshed and refreshed not in tried_targets:
+            if _try_send(refreshed[0], refreshed[1]):
+                return True
 
     logger.warning("All DACP attempts for '%s' failed (%s)", command, candidate_targets)
     return False

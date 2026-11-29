@@ -158,6 +158,45 @@ Set-AirPlayFirewallRule `
     -LocalPort "6000-6010" `
     -Description "Permite recepção de pacotes de áudio RTP/UDP em tempo real"
 
+# Limpar regras automáticas de bloqueio do Windows Defender para Sonivelt.exe e liberar executável
+$repoRoot = Split-Path -Parent $PSScriptRoot
+$exeCandidates = @(
+    (Join-Path $repoRoot "Sonivelt.exe"),
+    (Join-Path $repoRoot "dist\Sonivelt.exe")
+) | Where-Object { Test-Path $_ }
+
+$appFilters = Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue | Where-Object { $_.Program -like "*sonivelt.exe" }
+foreach ($af in $appFilters) {
+    $rule = Get-NetFirewallRule -AssociatedNetFirewallApplicationFilter $af -ErrorAction SilentlyContinue
+    if ($rule -and $rule.Action -eq 'Block') {
+        Remove-NetFirewallRule -Name $rule.Name -ErrorAction SilentlyContinue
+        Write-Host "  [-] Regra de bloqueio removida para: $($af.Program)" -ForegroundColor Yellow
+    }
+}
+
+$exeIdx = 0
+foreach ($exePath in $exeCandidates) {
+    $exeIdx++
+    $ruleName = "Sonivelt-Exe-$exeIdx"
+    $exeRuleParams = @{
+        Name          = $ruleName
+        DisplayName   = "Sonivelt Receiver Executable ($exeIdx)"
+        Description   = "Permite descoberta mDNS e comunicação DACP para Sonivelt.exe"
+        Direction     = 'Inbound'
+        Action        = 'Allow'
+        Profile       = @('Private', 'Domain')
+        RemoteAddress = 'LocalSubnet'
+        Enabled       = 'True'
+        Program       = $exePath
+    }
+    if (Get-NetFirewallRule -Name $ruleName -ErrorAction SilentlyContinue) {
+        Set-NetFirewallRule @exeRuleParams
+    } else {
+        New-NetFirewallRule @exeRuleParams | Out-Null
+    }
+    Write-Host "  [+] Executável liberado no firewall: $exePath" -ForegroundColor Green
+}
+
 Write-Host "`n============================================================================" -ForegroundColor DarkGray
 Write-Host "[V] Configuração de Firewall concluída com sucesso!" -ForegroundColor Green
 Write-Host "    - mDNS : UDP 5353" -ForegroundColor Gray

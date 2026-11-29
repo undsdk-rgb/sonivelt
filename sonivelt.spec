@@ -15,6 +15,7 @@ hiddenimports = [
     "sonivelt.engine.uxplay_engine",
     "sonivelt.mediaremote",
     "sonivelt.media_keys",
+    "sonivelt.single_instance",
     "sonivelt.wasapi_volume",
     "pystray._win32",
     "zeroconf._utils.ipaddress",

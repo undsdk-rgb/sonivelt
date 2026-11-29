@@ -462,3 +462,27 @@ def test_main_thread_tick_and_local_pause_override(player_app):
     # Clean up state
     app._local_pause_override_until = 0.0
     app._is_paused = False
+
+
+def test_mini_player_managed_by_tray_skips_media_key_hook(player_app):
+    """Verifies MiniAirPlayPlayer(managed_by_tray=True) delegates global media keys to Tray App."""
+    app = player_app
+    orig_managed = app._managed_by_tray
+    orig_hook = app._media_hook
+    try:
+        app._managed_by_tray = True
+        app._media_hook = None
+        with patch("scripts.media_controller.get_media_key_hook") as mock_get_hook:
+            app._start_media_keys()
+            mock_get_hook.assert_not_called()
+            assert app._media_hook is None
+
+        app._managed_by_tray = False
+        fake_hook = MagicMock()
+        with patch("scripts.media_controller.get_media_key_hook", return_value=fake_hook) as mock_get_hook:
+            app._start_media_keys()
+            mock_get_hook.assert_called_once()
+            fake_hook.start.assert_called_once()
+    finally:
+        app._managed_by_tray = orig_managed
+        app._media_hook = orig_hook

@@ -515,8 +515,9 @@ class MiniAirPlayPlayer:
     HEIGHT_COLLAPSED = 64
     HEIGHT_EXPANDED = 240
 
-    def __init__(self, root: Optional[ctk.CTk] = None):
+    def __init__(self, root: Optional[ctk.CTk] = None, managed_by_tray: bool = False):
         self.root = root if root is not None else ctk.CTk()
+        self._managed_by_tray = bool(managed_by_tray)
         self.root.title("Sonivelt")
         self.root.resizable(False, False)
         self.root.overrideredirect(True)
@@ -903,6 +904,8 @@ class MiniAirPlayPlayer:
         widget.bind("<Button-1>", self._hide_tooltip, add="+")
 
     def _start_media_keys(self) -> None:
+        if self._managed_by_tray:
+            return
         try:
             self._media_hook = get_media_key_hook()
             self._media_hook.set_active_checker(lambda: self._is_connected)
@@ -1810,10 +1813,35 @@ class MiniAirPlayPlayer:
         self._render_progress_ui()
 
 
-def main():
-    app = MiniAirPlayPlayer()
-    app.root.mainloop()
+def main(argv: Optional[list] = None, managed_by_tray: Optional[bool] = None) -> int:
+    import argparse
+
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--managed-by-tray", action="store_true", default=False)
+    parsed, _ = parser.parse_known_args(argv)
+    is_managed = bool(parsed.managed_by_tray if managed_by_tray is None else managed_by_tray)
+
+    mutex_handle = None
+    if not os.environ.get("PYTEST_CURRENT_TEST"):
+        from sonivelt.single_instance import (
+            acquire_single_instance_mutex,
+            focus_existing_window,
+            release_single_instance_mutex,
+        )
+
+        mutex_handle = acquire_single_instance_mutex("Local\\SoniveltMiniPlayer")
+        if mutex_handle is None:
+            focus_existing_window("Sonivelt")
+            return 0
+
+    try:
+        app = MiniAirPlayPlayer(managed_by_tray=is_managed)
+        app.root.mainloop()
+        return 0
+    finally:
+        if mutex_handle:
+            release_single_instance_mutex(mutex_handle)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

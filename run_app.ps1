@@ -367,10 +367,6 @@ if ($isConsoleMode) {
 
     try {
         $proc = Start-Process -FilePath $runtime.PythonW -ArgumentList $argString -WorkingDirectory $ScriptDir -PassThru
-        $ctrlScript = Join-Path $ScriptDir "scripts\media_controller.py"
-        if (Test-Path $ctrlScript) {
-            Start-Process -FilePath $runtime.PythonW -ArgumentList "`"$ctrlScript`"" -WorkingDirectory $ScriptDir
-        }
         Write-Host ""
         Write-Host "  ================================================================" -ForegroundColor Cyan
         Write-Host "  [OK] Sonivelt iniciado com sucesso na bandeja do sistema!" -ForegroundColor Green
